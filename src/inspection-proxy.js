@@ -1,4 +1,12 @@
 const net = require('node:net');
+const fs = require('node:fs/promises');
+const { X509Certificate } = require('node:crypto');
+
+function renewAt(cert, caExpiry) {
+  const expires = Date.parse(cert.validTo);
+  // Reissuing cannot extend a leaf already capped by the root's lifetime.
+  return expires >= caExpiry - 61000 ? expires : expires - 86400000;
+}
 const https = require('node:https');
 const http2 = require('node:http2');
 const { Proxy } = require('http-mitm-proxy');
@@ -55,8 +63,30 @@ class InspectionProxy extends Proxy {
     this.doNotInspect = doNotInspect;
   }
 
+  onCertificateRequired(hostname, callback) {
+    // The library uses the hostname as a filename, including the reserved ca.pem.
+    if (/^ca$/i.test(hostname) || /[\\/]/.test(hostname)) return callback(new Error('Invalid certificate cache name'));
+    super.onCertificateRequired(hostname, (error, files) => {
+      if (error) return callback(error);
+      this.checkLeaf(files.certFile).then(() => callback(null, files), callback);
+    });
+  }
+
+  async checkLeaf(file) {
+    let pem;
+    try { pem = await fs.readFile(file); }
+    catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    let cert;
+    try { cert = new X509Certificate(pem); } catch { /* incomplete cache write */ }
+    if (cert && Date.parse(cert.validFrom) <= Date.now() &&
+        Date.now() < renewAt(cert, this.ca.CAcert.validity.notAfter.getTime())) return;
+    // A missing leaf invokes the library's normal issuance path under its host lock.
+    await fs.unlink(file);
+  }
+
   _createHttpsServer(options, callback) {
     const hosts = [...(options.hosts || [])];
+    const renewal = renewAt(new X509Certificate(options.cert), this.ca.CAcert.validity.notAfter.getTime());
     // http-mitm-proxy constructs an HTTPS/1 server internally. Substitute
     // Node's HTTP/2 compatibility server during that synchronous construction
     // so h2 clients can be decoded while existing HTTP/1 and WebSocket behavior
@@ -77,6 +107,7 @@ class InspectionProxy extends Proxy {
             for (const host of hosts) this.incompatibleHosts.add(host);
           }
         });
+        server.renewAt = renewal;
         callback(port, server, wsServer);
       });
     } finally {
@@ -118,6 +149,12 @@ class InspectionProxy extends Proxy {
       return;
     }
     const { hostname, port } = target;
+    const cached = this.sslServers[hostname];
+    if (cached?.server?.renewAt <= Date.now()) {
+      delete this.sslServers[hostname];
+      this.rejectedHosts.delete(hostname);
+      cached.server.close();
+    }
     const excluded = matchesDoNotInspect(hostname, this.doNotInspect);
     const rejectedCertificate = this.rejectedHosts.has(hostname);
     const incompatibleTls = this.incompatibleHosts.has(hostname);

@@ -279,6 +279,30 @@ test('HTTPS CONNECT decrypts traffic with a trusted local CA and validates upstr
   assert.equal(record.secure, true); assert.equal(record.responseBody.text, 'encrypted origin payload');
 });
 
+test('HTTPS renews expired cached leaves and refreshes running listeners without replacing the CA', async t => {
+  const { engine, directory } = await fixture(t, { httpsAgent: new https.Agent() });
+  const root = await fs.readFile(path.join(directory, 'certs', 'ca.pem'));
+  const leaf = path.join(directory, 'certs', 'localhost.pem');
+  const expired = forge.pki.certificateFromPem(root.toString());
+  expired.validity.notAfter = new Date(Date.now() - 60000);
+  expired.sign(forge.pki.privateKeyFromPem(await fs.readFile(path.join(directory, 'keys', 'ca.private.key'), 'utf8')));
+  await fs.writeFile(leaf, forge.pki.certificateToPem(expired));
+  await fs.writeFile(path.join(directory, 'keys', 'localhost.key'), 'stale key');
+  engine.httpsAgent.options.ca = root;
+  engine.httpsAgent.options.lookup = (_host, _opts, cb) => cb(null, [{ address: '127.0.0.1', family: 4 }]);
+  const port = await listen(t, https.createServer(await serverCertificate(directory), (_req, res) => res.end('renewed')));
+  assert.match(await secureRequest(engine.state.port, port, root), /renewed/);
+  const first = engine.proxy.sslServers.localhost.server;
+  assert.ok(first.renewAt > Date.now());
+  const fresh = await fs.readFile(leaf);
+  assert.ok(new X509Certificate(fresh).verify(new X509Certificate(root).publicKey));
+  first.renewAt = Date.now() - 1;
+  assert.match(await secureRequest(engine.state.port, port, root), /renewed/);
+  assert.notEqual(engine.proxy.sslServers.localhost.server, first);
+  assert.deepEqual(await fs.readFile(leaf), fresh);
+  assert.deepEqual(await fs.readFile(path.join(directory, 'certs', 'ca.pem')), root);
+});
+
 test('HTTPS inspection reaches its internal listener when the proxy uses a non-default local address', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'proxyking-local-address-upstream-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
