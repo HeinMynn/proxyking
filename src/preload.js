@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('proxyking', {
   snapshot: () => ipcRenderer.invoke('capture:snapshot'),
+  tab: (action, id, name) => ipcRenderer.invoke('capture:tab', action, id, name),
   start: (port, automatic = true) => ipcRenderer.invoke('capture:start', port, automatic),
   pause: () => ipcRenderer.invoke('capture:pause'),
   resume: () => ipcRenderer.invoke('capture:resume'),
@@ -22,6 +23,7 @@ contextBridge.exposeInMainWorld('proxyking', {
   renewCertificate: () => ipcRenderer.invoke('capture:renew-certificate'),
   removeCertificate: () => ipcRenderer.invoke('capture:remove-certificate'),
   export: id => ipcRenderer.invoke('capture:export', id),
+  importHar: () => ipcRenderer.invoke('capture:import-har'),
   on: (name, callback) => {
     if (!['record', 'device', 'state', 'notice', 'network', 'cleared', 'breakpoint', 'breakpoint-rules', 'breakpoint-resolved'].includes(name)) return;
     const listener = (_event, value) => callback(value);

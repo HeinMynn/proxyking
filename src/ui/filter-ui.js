@@ -126,6 +126,8 @@
   }
 
   function update(rebuild) {
+    $('filterColor').disabled = $('filterMode').value === 'filter';
+    document.documentElement.style.setProperty('--match', $('filterColor').value);
     if (rebuild) renderRows();
     const active = activeCount();
     $('advancedFilterBadge').textContent = String(active);
@@ -147,6 +149,7 @@
 
   function initialize(callback) {
     onChange = callback || onChange;
+    for (const id of ['filterMode', 'filterColor']) $(id).addEventListener('change', () => update(false));
     renderRows(); renderPresets(); update(false);
     $('advancedFilterToggle').addEventListener('click', () => {
       const open = $('advancedFilterPanel').hidden;
@@ -163,12 +166,14 @@
       $('deleteSavedFilter').disabled = !$('savedFilterSelect').value;
       if (!preset) return;
       groups = Filter.normalizeGroups(preset.groups);
+      $('filterMode').value = preset.mode || 'filter';
+      $('filterColor').value = preset.color || '#f4bd50';
       $('savedFilterName').value = $('savedFilterSelect').value; update(true);
     });
     $('saveAdvancedFilter').addEventListener('click', () => {
       const name = $('savedFilterName').value.trim();
       if (!name) { $('savedFilterName').focus(); return; }
-      const presets = savedFilters(); presets[name] = { groups };
+      const presets = savedFilters(); presets[name] = { groups, mode: $('filterMode').value, color: $('filterColor').value };
       if (writeSavedFilters(presets)) renderPresets(name);
     });
     $('deleteSavedFilter').addEventListener('click', () => {
@@ -180,10 +185,19 @@
 
   window.ProxykingFilterUI = {
     initialize,
+    snapshot: () => ({ groups, mode: $('filterMode').value, color: $('filterColor').value, preset: $('savedFilterSelect').value, name: $('savedFilterName').value }),
+    restore(saved = {}) {
+      groups = Filter.normalizeGroups(saved.groups);
+      $('filterMode').value = saved.mode || 'filter';
+      $('filterColor').value = saved.color || '#f4bd50';
+      $('savedFilterName').value = saved.name || '';
+      renderPresets(saved.preset || '');
+      update(true);
+    },
     matches: record => Filter.matches(record, groups),
-    isFiltering: () => activeCount() > 0,
-    isHighlighting: () => false,
-    matchers: () => [],
+    isFiltering: () => $('filterMode').value !== 'highlight' && activeCount() > 0,
+    isHighlighting: () => $('filterMode').value !== 'filter' && activeCount() > 0,
+    matchers: (side, view) => Filter.highlightMatchers(groups, side, view),
     activeCount
   };
 })();

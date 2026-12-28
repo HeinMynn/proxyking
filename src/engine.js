@@ -95,6 +95,9 @@ class CaptureEngine extends EventEmitter {
     this.directory = directory;
     this.httpsAgent = httpsAgent;
     this.records = new Map();
+    this.tabs = new Map();
+    this.tabNumber = 0;
+    this.newTab();
     this.devices = new Map();
     this.deviceTrust = new Map();
     this.sockets = new Set();
@@ -129,7 +132,30 @@ class CaptureEngine extends EventEmitter {
   list() { return [...this.records.values()].map(record => this.summary(record)); }
   detail(id) { return this.records.get(id) || null; }
   deviceList() { return [...this.devices.values()]; }
-  clear() { this.records.clear(); this.emit('cleared'); }
+  newTab() {
+    this.activeTab = randomUUID();
+    this.tabs.set(this.activeTab, 'Session ' + ++this.tabNumber);
+  }
+  tabState() { return { active: this.activeTab, tabs: [...this.tabs] }; }
+  changeTab(action, id, name) {
+    if (action === 'new') this.newTab();
+    else if (!this.tabs.has(id)) throw new Error('Session no longer available.');
+    else if (action === 'select') this.activeTab = id;
+    else if (action === 'rename' && typeof name === 'string' && name.trim()) this.tabs.set(id, name.trim().slice(0, 60));
+    else if (action === 'close') {
+      const ids = [...this.tabs.keys()];
+      const index = ids.indexOf(id);
+      this.tabs.delete(id);
+      this.dropRecords(id);
+      if (!this.tabs.size) this.newTab();
+      else if (id === this.activeTab) this.activeTab = ids[index + 1] || ids[index - 1];
+    } else throw new Error('Invalid session action.');
+    return this.tabState();
+  }
+  dropRecords(id) {
+    for (const [key, record] of this.records) if (record.tabId === id) this.records.delete(key);
+  }
+  clear() { this.dropRecords(this.activeTab); this.emit('cleared', this.activeTab); }
   breakpointList() { return [...this.breakpointRules]; }
   setInspectionExclusions({ hosts, apps }) {
     this.doNotInspect = normalizeDoNotInspectRules(hosts);
@@ -266,6 +292,7 @@ class CaptureEngine extends EventEmitter {
     return true;
   }
   publish(record) {
+    record.tabId ??= this.activeTab;
     if (this.records.has(record.id)) this.emit('record', this.summary(record));
   }
   async start(port = 8080, host = this.state.host) {
@@ -435,7 +462,41 @@ class CaptureEngine extends EventEmitter {
     }
     return this.state;
   }
-  exportHar(records = this.records.values()) {
+  importHar(har) {
+    const entries = har?.log?.entries;
+    if (!Array.isArray(entries)) throw new Error('Invalid HAR. Expected log.entries.');
+    if (entries.length > 10000) throw new Error('Import up to 10,000 HAR entries at once.');
+    const records = [];
+    for (const entry of entries) {
+      const req = entry?.request;
+      const res = entry?.response;
+      if (typeof req?.method !== 'string' || !req.method || typeof req.url !== 'string' || !Number.isInteger(res?.status)) continue;
+      let url;
+      try { url = new URL(req.url); } catch { continue; }
+      if (!['http:', 'https:', 'tls:'].includes(url.protocol) || !url.hostname) continue;
+      const tunneled = url.protocol === 'tls:';
+      const requestHeaders = harHeaders(req.headers, req.postData?.mimeType);
+      const responseHeaders = harHeaders(res.headers, res.content?.mimeType);
+      const requestBody = harBody(req.postData, req.bodySize, req._bodyEncoding, req._truncated);
+      const responseBody = harBody(res.content, res.content?.size ?? res.bodySize);
+      const error = typeof entry._error === 'string' ? entry._error : '';
+      records.push({
+        id: randomUUID(), tabId: this.activeTab, imported: true, application: 'HAR import', remoteDevice: null,
+        startedAt: Date.parse(entry.startedDateTime) || Date.now(), method: req.method, url: url.href,
+        host: url.host, domain: mainDomain(url.hostname), secure: url.protocol !== 'http:', tunneled,
+        path: tunneled ? 'Encrypted pass-through' : url.pathname + url.search,
+        httpVersion: typeof req.httpVersion === 'string' ? req.httpVersion : 'HTTP/1.1',
+        status: res.status, state: error || !res.status ? 'failed' : 'complete', error,
+        duration: Number.isFinite(entry.time) && entry.time >= 0 ? entry.time : null,
+        requestHeaders, responseHeaders, requestBody, responseBody,
+        contentType: String(responseHeaders['content-type'] || ''), requestSize: requestBody.size, size: responseBody.size
+      });
+    }
+    if (!records.length) throw new Error('No supported HTTP or tunnel entries in this HAR.');
+    for (const record of records) this.records.set(record.id, record);
+    return { records: records.map(record => this.summary(record)), skipped: entries.length - records.length };
+  }
+  exportHar(records = [...this.records.values()].filter(record => record.tabId === this.activeTab)) {
     const headers = object => Object.entries(object).map(([name, value]) => ({ name, value: Array.isArray(value) ? value.join('\n') : String(value) }));
     return { log: { version: '1.2', creator: { name: 'Proxyking', version }, entries: [...records].map(r => ({
       startedDateTime: new Date(r.startedAt).toISOString(), time: r.duration || 0,
@@ -445,4 +506,29 @@ class CaptureEngine extends EventEmitter {
     })) } };
   }
 }
+function harHeaders(list, mime) {
+  const headers = Object.create(null);
+  for (const item of Array.isArray(list) ? list : []) {
+    if (typeof item?.name !== 'string' || typeof item.value !== 'string') continue;
+    const name = item.name.toLowerCase();
+    if (!(name in headers)) headers[name] = item.value;
+    else if (Array.isArray(headers[name])) headers[name].push(item.value);
+    else headers[name] = [headers[name], item.value];
+  }
+  if (!headers['content-type'] && typeof mime === 'string' && mime) headers['content-type'] = mime;
+  return headers;
+}
+
+function harBody(data, size, encoding, truncated) {
+  const present = typeof data?.text === 'string';
+  const text = present ? data.text : '';
+  const binary = (encoding || data?.encoding) === 'base64';
+  const missing = !present && (size > 0 || data?.params != null);
+  return {
+    text, size: Number.isSafeInteger(size) && size >= 0 ? size : Buffer.byteLength(text, binary ? 'base64' : 'utf8'),
+    encoding: binary ? 'base64' : 'utf8', truncated: !!(missing || truncated || data?._truncated),
+    note: missing ? 'Body text omitted from the HAR.' : typeof data?._note === 'string' ? data._note : ''
+  };
+}
+
 module.exports = { CaptureEngine, bodyCollector, inferApplication, mainDomain, normalizeClientAddress, remoteDeviceAddress, BODY_LIMIT };

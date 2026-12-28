@@ -1,18 +1,56 @@
 const api = window.proxyking;
 const filterUI = window.ProxykingFilterUI;
 const $ = id => document.getElementById(id);
-const records = new Map();
+let records = new Map();
+const sessions = new Map();
+let activeTab;
 const knownDevices = new Map();
 const breakpointRules = new Set();
 const pendingBreakpoints = new Map();
-const hiddenRecordIds = new Set();
-const hiddenHosts = new Set();
+let hiddenRecordIds = new Set();
+let hiddenHosts = new Set();
 let activeBreakpoint = null;
 const views = { request: 'headers', response: 'headers' };
 const rawSearches = { request: '', response: '' };
 let state = { running: false, paused: false, busy: false, host: '127.0.0.1', port: 8080 };
 let selectedId = null;
 let selectedDomain = null;
+let favoriteFilter = null;
+const pins = new Set(JSON.parse(localStorage.getItem('proxyking.pins') || '[]'));
+function endpoint(record) {
+  const url = new URL(record.url);
+  return record.method + ' ' + url.origin + url.pathname;
+}
+function savePins() {
+  localStorage.setItem('proxyking.pins', JSON.stringify([...pins]));
+  for (const tab of sessions.values()) {
+    if (!pins.size || (tab.favoriteFilter !== '*' && !pins.has(tab.favoriteFilter))) tab.favoriteFilter = null;
+  }
+  if (!pins.size || (favoriteFilter !== '*' && !pins.has(favoriteFilter))) favoriteFilter = null;
+  render();
+}
+function filterFavorites(key) {
+  favoriteFilter = key;
+  selectedDomain = selectedApp = selectedDevice = null;
+  $('favoritesDialog').close();
+  showPage('traffic');
+  render();
+}
+function listFavorites() {
+  $('showFavorites').disabled = !pins.size;
+  $('favoriteList').replaceChildren(...[...pins].sort().map(key => {
+    const row = element('div', 'pin-row');
+    const open = element('button', '', key);
+    open.onclick = () => filterFavorites(key);
+    const remove = element('button', '', 'Unpin');
+    remove.onclick = () => { pins.delete(key); savePins(); listFavorites(); };
+    row.append(open, remove);
+    return row;
+  }));
+}
+$('favoritesButton').onclick = () => { listFavorites(); $('favoritesDialog').showModal(); };
+$('closeFavorites').onclick = () => $('favoritesDialog').close();
+$('showFavorites').onclick = () => filterFavorites('*');
 let selectedApp = null;
 let selectedDevice = null;
 let currentRecord = null;
@@ -92,10 +130,12 @@ function showPage(page) {
   $('mainArea').hidden = page !== 'traffic';
   $('settingsPage').hidden = page !== 'settings';
   $('settingsButton').classList.toggle('active', page === 'settings');
-  $('allTraffic').classList.toggle('active', page === 'traffic' && !selectedDomain && !selectedApp && !selectedDevice);
+  $('allTraffic').classList.toggle('active', page === 'traffic' && !favoriteFilter && !selectedDomain && !selectedApp && !selectedDevice);
+  $('favoritesButton').classList.toggle('active', page === 'traffic' && !!favoriteFilter);
 }
 function showSettingsSection(section = 'connection') {
-  if (!['connection', 'https', 'exclusions'].includes(section)) section = 'connection';
+  if (!['connection', 'https', 'exclusions', 'appearance'].includes(section)) section = 'connection';
+  $('settingsAppearance').hidden = section !== 'appearance';
   currentSettingsSection = section;
   showPage('settings');
   document.querySelectorAll('[data-settings-section]').forEach(button => {
@@ -119,6 +159,9 @@ function openContextMenu(event, record) {
   event.preventDefault();
   contextRecord = record;
   const menu = $('connectionContextMenu');
+  const pin = menu.querySelector('[data-action="favorite"]');
+  pin.hidden = !!record.tunneled;
+  pin.textContent = pins.has(endpoint(record)) ? '★ Unpin endpoint' : '☆ Pin endpoint';
   const appIdentified = Boolean(record.application && record.application !== 'Unknown app');
   const excludeApp = menu.querySelector('[data-action="exclude-app"]');
   excludeApp.disabled = !appIdentified;
@@ -217,6 +260,7 @@ function filteredRecords() {
   const search = $('search').value.toLowerCase();
   const filter = $('typeFilter').value;
   return [...records.values()].filter(record => {
+    if (favoriteFilter && (record.tunneled || !(favoriteFilter === '*' ? pins.has(endpoint(record)) : endpoint(record) === favoriteFilter))) return false;
     if (hiddenRecordIds.has(record.id) || hiddenHosts.has(recordHostname(record))) return false;
     if (selectedDomain && (record.domain || record.host) !== selectedDomain || selectedApp && record.application !== selectedApp || selectedDevice && record.remoteDevice !== selectedDevice) return false;
     if (!`${record.url} ${record.method} ${record.status || ''}`.toLowerCase().includes(search)) return false;
@@ -229,13 +273,13 @@ function render() {
   const all = [...records.values()];
   const visible = filteredRecords();
   const rows = visible.map(record => {
-    const advancedMatch = filterUI.matches(record);
-    const highlighted = filterUI.isHighlighting() && advancedMatch;
+    const highlighted = filterUI.isHighlighting() && filterUI.matches(record);
     const row = element('button', `request-row${selectedId === record.id ? ' selected' : ''}${highlighted ? ' filter-match' : ''}`);
     row.setAttribute('aria-label', `${record.method} ${record.url}, status ${record.status || record.state}`);
     const target = element('div', 'request-target');
-    target.append(element('div', 'request-host', record.host), element('div', 'request-path', record.path));
-    const type = record.tunneled ? 'TUNNEL' : record.secure ? 'HTTPS' : 'HTTP';
+    const pinned = pins.size && !record.tunneled && pins.has(endpoint(record));
+    target.append(element('div', 'request-host', (pinned ? '★ ' : '') + record.host), element('div', 'request-path', record.path));
+    const type = (record.imported ? 'HAR · ' : '') + (record.tunneled ? 'TUNNEL' : record.secure ? 'HTTPS' : 'HTTP');
     row.append(
       element('span', 'method', record.method), target,
       element('span', record.state === 'failed' || record.status >= 400 ? 'status-bad' : record.status ? 'status-good' : 'status-pending', record.state === 'failed' ? 'Error' : record.status || '…'),
@@ -273,7 +317,10 @@ function render() {
   $('footerHosts').textContent = hosts.length;
   $('appCount').textContent = apps.length;
   $('deviceCount').textContent = devices.length;
-  $('allTraffic').classList.toggle('active', currentPage === 'traffic' && !selectedDomain && !selectedApp && !selectedDevice);
+  $('favoriteCount').textContent = pins.size;
+  $('favoritesButton').title = favoriteFilter && favoriteFilter !== '*' ? favoriteFilter : 'Favorites';
+  $('favoritesButton').classList.toggle('active', currentPage === 'traffic' && !!favoriteFilter);
+  $('allTraffic').classList.toggle('active', currentPage === 'traffic' && !favoriteFilter && !selectedDomain && !selectedApp && !selectedDevice);
   $('apps').replaceChildren(...apps.map(app => {
     const button = element('button', `host-button${app === selectedApp ? ' selected' : ''}`);
     const icon = element('span', 'app-icon', app.slice(0, 1).toUpperCase());
@@ -353,6 +400,7 @@ function highlightedText(value, matchers = []) {
   const fragment = document.createDocumentFragment();
   if (!matchers.length || !text) { fragment.append(document.createTextNode(text)); return fragment; }
   const ranges = [];
+  const lower = text.toLowerCase();
   for (const matcher of matchers) {
     if (matcher instanceof RegExp) {
       const regex = new RegExp(matcher.source, matcher.flags.includes('g') ? matcher.flags : matcher.flags + 'g');
@@ -364,7 +412,7 @@ function highlightedText(value, matchers = []) {
     } else {
       const needle = String(matcher).toLowerCase();
       let from = 0; let index;
-      while (needle && (index = text.toLowerCase().indexOf(needle, from)) >= 0 && ranges.length < 500) {
+      while (needle && (index = lower.indexOf(needle, from)) >= 0 && ranges.length < 500) {
         ranges.push([index, index + needle.length]); from = index + needle.length;
       }
     }
@@ -426,13 +474,13 @@ function renderSide(side) {
   const content = $(`${side}Content`);
   if (!currentRecord) return;
   const view = views[side];
-  const matchers = filterUI.isHighlighting() ? filterUI.matchers(side, view) : [];
+  const matchers = filterUI.isHighlighting() && records.has(currentRecord.id) && filterUI.matches(records.get(currentRecord.id)) ? filterUI.matchers(side, view) : [];
   if (view === 'headers') content.replaceChildren(pairs(currentRecord[`${side}Headers`], `No ${side} headers.`, matchers));
   else if (view === 'query') content.replaceChildren(pairs(queryValues(side, currentRecord), side === 'request' ? 'No query parameters.' : 'No redirect query parameters.', matchers));
   else if (view === 'body') content.replaceChildren(prettyBody(currentRecord[`${side}Body`], currentRecord.state === 'pending', matchers));
   else {
-    const rawMatchers = rawSearches[side] ? [rawSearches[side]] : [];
-    const pre = element('pre'); pre.append(highlightedText(rawMessage(side, currentRecord), rawMatchers)); content.replaceChildren(pre);
+    const rawMatchers = rawSearches[side] ? [rawSearches[side]] : matchers;
+    const pre = element('pre', 'raw-message'); pre.append(highlightedText(rawMessage(side, currentRecord), rawMatchers)); content.replaceChildren(pre);
   }
 }
 function renderMessages() { renderSide('request'); renderSide('response'); }
@@ -481,6 +529,84 @@ function setupSectionToggle(buttonId, contentId, collapsedClass) {
     document.querySelector('.sidebar').classList.toggle(collapsedClass, !expanded);
   });
 }
+function addSplitter(selector, label, property, second, horizontal = false) {
+  const panel = document.querySelector(selector);
+  const group = panel.parentElement;
+  const divider = element('div', 'splitter');
+  panel.after(divider);
+  divider.tabIndex = 0;
+  divider.title = label + ' · Drag or use arrow keys · Double-click to reset';
+  divider.setAttribute('role', 'separator');
+  divider.setAttribute('aria-label', label);
+  divider.setAttribute('aria-orientation', horizontal ? 'horizontal' : 'vertical');
+  const key = 'panel.' + property;
+  const dimension = horizontal ? 'height' : 'width';
+  const axis = horizontal ? 'clientY' : 'clientX';
+  const size = node => node.getBoundingClientRect()[dimension];
+  const total = () => second ? size(panel) + size(group.lastElementChild) : size(group);
+  function apply(value) {
+    if (second) {
+      group.style.setProperty(property, value + 'fr');
+      group.style.setProperty(second, (100 - value) + 'fr');
+    } else panel.style.setProperty(property, value + 'px');
+  }
+  function resize(pixels) {
+    const span = total();
+    const min = horizontal ? 150 : second ? 310 : 180;
+    const max = horizontal ? span - 180 : second ? span - 310 : Math.min(440, span - 670);
+    const width = Math.max(min, Math.min(max, pixels));
+    const value = second ? 100 * width / span : width;
+    apply(value);
+    localStorage.setItem(key, String(value));
+  }
+  function reset() {
+    (second ? group : panel).style.removeProperty(property);
+    if (second) group.style.removeProperty(second);
+    localStorage.removeItem(key);
+  }
+  const saved = Number(localStorage.getItem(key));
+  if (saved > 0 && saved < (second ? 100 : 441)) apply(saved);
+  new ResizeObserver(() => {
+    if (total()) divider.setAttribute('aria-valuenow', Math.round(100 * size(panel) / total()));
+  }).observe(panel);
+  let start;
+  divider.onpointerdown = event => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    start = size(panel) - event[axis];
+    divider.setPointerCapture(event.pointerId);
+    divider.classList.add('dragging');
+  };
+  divider.onpointermove = event => {
+    if (divider.hasPointerCapture(event.pointerId)) resize(start + event[axis]);
+  };
+  divider.onlostpointercapture = () => divider.classList.remove('dragging');
+  divider.ondblclick = reset;
+  divider.onkeydown = event => {
+    const keys = horizontal ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
+    if (event.key === 'Enter') reset();
+    else if (keys.includes(event.key)) resize(size(panel) + (keys.indexOf(event.key) ? 16 : -16));
+    else return;
+    event.preventDefault();
+  };
+}
+addSplitter('#trafficSidebar', 'Sidebar width', '--sidebar');
+addSplitter('.connections-panel', 'Connections height', '--list', '--details', true);
+addSplitter('.message-panel', 'Request width', '--request', '--response');
+
+const sidebarToggle = $('sidebarToggle');
+function setSidebarCollapsed(collapsed) {
+  $('trafficSidebar').hidden = collapsed;
+  sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+  sidebarToggle.title = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+  sidebarToggle.setAttribute('aria-label', sidebarToggle.title);
+}
+setSidebarCollapsed(localStorage.getItem('sidebarCollapsed') === 'true');
+sidebarToggle.addEventListener('click', () => {
+  const collapsed = !$('trafficSidebar').hidden;
+  setSidebarCollapsed(collapsed);
+  localStorage.setItem('sidebarCollapsed', String(collapsed));
+});
+
 setupSectionToggle('appsToggle', 'apps', 'apps-collapsed');
 setupSectionToggle('devicesToggle', 'devices', 'devices-collapsed');
 setupSectionToggle('domainsToggle', 'hosts', 'domains-collapsed');
@@ -510,15 +636,93 @@ $('stopButton').addEventListener('click', async () => {
   const next = await action(() => api.stop());
   if (next) updateState(next);
 });
-$('newButton').addEventListener('click', async () => {
-  notify('');
-  if (state.running && !await action(() => api.stop())) return;
-  await action(() => api.clear());
-  const next = await action(() => api.start(Number($('port').value), $('automaticProxy').checked));
-  if (next) updateState(next);
-});
+function sessionFor(id) {
+  if (!sessions.has(id)) sessions.set(id, { records: new Map(), hiddenRecordIds: new Set(), hiddenHosts: new Set() });
+  return sessions.get(id);
+}
+function drawTabs({ active, tabs }) {
+  if (active !== activeTab) {
+    if (activeTab) Object.assign(sessionFor(activeTab), {
+      selectedId, selectedDomain, selectedApp, selectedDevice, favoriteFilter, search: $('search').value,
+      type: $('typeFilter').value, filters: filterUI.snapshot(), scroll: $('requests').scrollTop,
+      views: { ...views }, raw: { ...rawSearches }
+    });
+    activeTab = active;
+    const tab = sessionFor(active);
+    ({ records, hiddenRecordIds, hiddenHosts } = tab);
+    resetSelection();
+    selectedId = tab.selectedId || null;
+    selectedDomain = tab.selectedDomain || null;
+    favoriteFilter = tab.favoriteFilter || null;
+    selectedDevice = tab.selectedDevice || null;
+    selectedApp = tab.selectedApp || null;
+    $('search').value = tab.search || '';
+    $('typeFilter').value = tab.type || 'all';
+    filterUI.restore(tab.filters);
+    for (const side of ['request', 'response']) {
+      $(side + 'RawSearch').value = rawSearches[side] = tab.raw?.[side] || '';
+      document.querySelector('[data-side="' + side + '"] [data-view="' + (tab.views?.[side] || 'headers') + '"]').click();
+    }
+    render();
+    $('requests').scrollTop = tab.scroll || 0;
+    if (selectedId) loadDetail();
+  }
+  const ids = new Set(tabs.map(([id]) => id));
+  for (const id of sessions.keys()) if (!ids.has(id)) sessions.delete(id);
+  $('sessionTabs').replaceChildren(...tabs.map(([id, name]) => {
+    const tab = sessionFor(id);
+    const item = element('div', 'session-tab' + (id === active ? ' active' : ''));
+    const label = element('button', '', name);
+    label.title = name + ' · Double-click or press F2 to rename';
+    label.setAttribute('aria-pressed', String(id === active));
+    label.onclick = () => id === active ? showPage('traffic') : changeSession('select', id);
+    function rename() {
+      const input = element('input');
+      input.maxLength = 60;
+      input.value = name;
+      input.setAttribute('aria-label', 'Session name');
+      label.replaceWith(input);
+      input.onkeydown = event => {
+        if (event.key === 'Escape') input.value = name;
+        if (['Escape', 'Enter'].includes(event.key)) input.blur();
+      };
+      input.onblur = () => {
+        input.replaceWith(label);
+        if (input.value.trim() && input.value.trim() !== name) changeSession('rename', id, input.value);
+      };
+      input.select();
+    }
+    label.ondblclick = rename;
+    label.onkeydown = event => { if (event.key === 'F2') rename(); };
+    const close = element('button', '', '×');
+    close.setAttribute('aria-label', 'Close ' + name);
+    close.onclick = () => changeSession('close', id);
+    tab.count = element('small', '', tab.records.size);
+    item.append(label, tab.count, close);
+    return item;
+  }));
+  $('sessionTabs').querySelector('.active').scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+async function changeSession(kind, id, name) {
+  const result = await action(() => api.tab(kind, id, name));
+  if (!result) return;
+  showPage('traffic');
+  drawTabs(result);
+}
+for (const button of ['newButton', 'addTab']) $(button).onclick = () => changeSession('new');
 $('clearButton').addEventListener('click', () => action(() => api.clear()));
 $('recoverButton').addEventListener('click', () => action(async () => updateState(await api.recover())));
+$('importButton').addEventListener('click', () => action(async () => {
+  const result = await api.importHar();
+  if (!result) return;
+  for (const record of result.records) storeRecord(record);
+  showPage('traffic');
+  render();
+  const visible = new Set(filteredRecords().map(record => record.id));
+  const shown = result.records.filter(record => visible.has(record.id)).length;
+  notify('Imported ' + result.records.length + ' HAR entries. ' + shown + ' visible with current filters.' +
+    (result.skipped ? ' Skipped ' + result.skipped + ' unsupported entries.' : ''));
+}));
 $('exportButton').addEventListener('click', () => action(async () => { if (await api.export()) notify('Session exported as HAR.'); }));
 $('exportSelected').addEventListener('click', () => action(async () => { if (currentRecord && await api.export(currentRecord.id)) notify('Selected request exported as HAR.'); }));
 $('exportCertificate').addEventListener('click', () => action(async () => { if (await api.certificate()) notify('Public certificate exported. Install it, then restart the browser.'); }));
@@ -576,7 +780,7 @@ $('continueBreakpoint').addEventListener('click', () => resolveActiveBreakpoint(
 $('sendBreakpoint').addEventListener('click', () => resolveActiveBreakpoint('edit'));
 $('breakpointDialog').addEventListener('cancel', event => { event.preventDefault(); resolveActiveBreakpoint('continue'); });
 
-$('allTraffic').addEventListener('click', () => { selectedDomain = null; selectedApp = null; selectedDevice = null; showPage('traffic'); render(); });
+$('allTraffic').addEventListener('click', () => filterFavorites(null));
 $('rootReminder').addEventListener('click', () => showSettingsSection('https'));
 setInterval(refreshCertificateStatus, 3600000);
 $('renewCertificate').addEventListener('click', () => action(async () => {
@@ -592,6 +796,7 @@ $('renewCertificate').addEventListener('click', () => action(async () => {
       (result.cleanupPending ? ' Restart Proxyking to finish removing old key files.' : '');
   } finally { await refreshCertificateStatus(); updateRootControls(); }
 }));
+$('backToTraffic').addEventListener('click', () => showPage('traffic'));
 $('settingsButton').addEventListener('click', () => showSettingsSection(currentSettingsSection));
 $('doNotInspectRules').addEventListener('input', updateRuleCount);
 $('excludeInspectApps').addEventListener('input', updateRuleCount);
@@ -607,7 +812,11 @@ $('connectionContextMenu').addEventListener('click', event => action(async () =>
   if (!actionName || !record) return;
   closeContextMenu();
   const hostname = recordHostname(record);
-  if (actionName === 'copy') {
+  if (actionName === 'favorite') {
+    const key = endpoint(record);
+    if (!pins.delete(key)) pins.add(key);
+    savePins();
+  } else if (actionName === 'copy') {
     await api.copyText(record.url);
     notify('Request URL copied.');
   } else if (actionName === 'hide-request') {
@@ -673,8 +882,14 @@ window.addEventListener('blur', closeContextMenu);
 window.addEventListener('resize', closeContextMenu);
 document.addEventListener('keydown', event => { if (event.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) && !document.querySelector('dialog[open]')) { event.preventDefault(); $('search').focus(); } });
 
+function storeRecord(record) {
+  const tab = sessionFor(record.tabId);
+  tab.records.set(record.id, record);
+  if (tab.count) tab.count.textContent = tab.records.size;
+}
 api.on('record', record => {
-  records.set(record.id, record);
+  storeRecord(record);
+  if (record.tabId !== activeTab) return;
   scheduleRender();
   if (selectedId === record.id) loadDetail();
 });
@@ -690,14 +905,22 @@ api.on('breakpoint-resolved', id => {
   showNextBreakpoint();
 });
 
-api.on('cleared', () => { records.clear(); hiddenRecordIds.clear(); hiddenHosts.clear(); selectedDomain = null; selectedApp = null; resetSelection(); render(); });
+api.on('cleared', id => {
+  const tab = sessionFor(id);
+  tab.records.clear(); tab.hiddenRecordIds.clear(); tab.hiddenHosts.clear();
+  if (tab.count) tab.count.textContent = '0';
+  if (id !== activeTab) return;
+  selectedDomain = selectedApp = selectedDevice = null;
+  resetSelection(); render();
+});
 
 filterUI.initialize(() => { scheduleRender(); if (currentRecord) renderMessages(); });
 
 action(async () => {
   const snapshot = await api.snapshot();
   $('footerVersion').textContent = `v${snapshot.version}`;
-  snapshot.records.forEach(record => records.set(record.id, record));
+  snapshot.records.forEach(storeRecord);
+  drawTabs(snapshot.sessions);
   (snapshot.devices || []).forEach(device => knownDevices.set(device.address, device));
   (snapshot.breakpoints || []).forEach(rule => breakpointRules.add(rule));
   showSavedSettings(snapshot.settings || { doNotInspect: [], excludeInspectApps: [], excludeCaptureHosts: [], excludeCaptureApps: [] });

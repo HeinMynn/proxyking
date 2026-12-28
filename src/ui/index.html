@@ -7,10 +7,18 @@
   <title>Proxyking</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="layout-overrides.css">
+  <link rel="stylesheet" href="appearance.css">
+  <script src="appearance.js"></script>
 </head>
 <body>
   <header class="app-header">
     <div class="capture-actions" role="toolbar" aria-label="Capture controls">
+      <button id="sidebarToggle" class="icon-button" aria-controls="trafficSidebar" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">
+        <svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="2"/>
+          <path d="M9 4v16M16 9l-3 3 3 3"/>
+        </svg>
+      </button>
       <button id="captureButton" class="icon-button primary" title="Start capture" aria-label="Start capture"><span id="captureIcon" class="capture-icon play" aria-hidden="true"></span></button>
       <button id="stopButton" class="icon-button stop-button" title="Stop capture and restore proxy settings" aria-label="Stop capture and restore proxy settings" disabled><span class="stop-icon" aria-hidden="true"></span></button>
       <button id="clearButton" class="icon-button" title="Clear traffic" aria-label="Clear traffic">
@@ -24,10 +32,15 @@
     <div class="status-wrap"><i id="statusIndicator" class="status-indicator paused"></i><span id="statusText">Stopped</span></div>
   </header>
   <div id="notice" class="notice" role="status" hidden></div>
+  <nav class="session-strip" aria-label="Capture sessions">
+    <div id="sessionTabs"></div>
+    <button id="addTab" title="New session" aria-label="New session">＋</button>
+  </nav>
   <div class="workspace">
-    <aside class="sidebar domains-collapsed">
+    <aside id="trafficSidebar" class="sidebar domains-collapsed">
       <div class="side-heading traffic-heading"><span>TRAFFIC</span><span class="sidebar-scope">LIVE</span></div>
       <button class="nav active traffic-nav" id="allTraffic"><span class="nav-icon">⇄</span><span class="nav-label">All connections</span><b id="totalBadge">0</b></button>
+      <button class="nav" id="favoritesButton"><span class="nav-icon">★</span><span class="nav-label">Favorites</span><b id="favoriteCount">0</b></button>
       <button id="devicesToggle" class="side-heading section-toggle devices-heading" type="button" aria-expanded="true" aria-controls="devices">
         <span>REMOTE DEVICES</span><span class="section-summary"><b id="deviceCount">0</b><i class="section-chevron">⌄</i></span>
       </button>
@@ -44,6 +57,7 @@
         <button id="deviceSetupButton" class="nav"><span class="nav-icon">▯</span><span class="nav-label">Mobile setup</span></button>
         <button id="rootReminder" class="nav warning" hidden></button>
         <button id="settingsButton" class="nav"><span class="nav-icon">⚙</span><span class="nav-label">Settings</span></button>
+        <button id="importButton" class="nav"><span class="nav-icon">↙</span><span class="nav-label">Import HAR</span></button>
         <button id="exportButton" class="nav"><span class="nav-icon">↗</span><span class="nav-label">Export HAR</span></button>
         <button id="recoverButton" class="nav warning" hidden><span class="nav-icon">↻</span><span class="nav-label">Restore proxy settings</span></button>
       </div>
@@ -54,6 +68,8 @@
         <div class="filter-settings">
           <label>Saved filter <select id="savedFilterSelect"><option value="">Choose a preset…</option></select></label>
           <button id="deleteSavedFilter" type="button" disabled>Delete preset</button>
+          <label>Mode <select id="filterMode"><option value="filter">Filter only</option><option value="highlight">Highlight only</option><option value="both">Filter + highlight</option></select></label>
+          <label>Color <select id="filterColor"><option value="#f4bd50">Amber</option><option value="#72d994">Green</option><option value="#6eb6ff">Blue</option><option value="#c29aff">Purple</option><option value="#ff8484">Red</option></select></label>
           <span id="advancedFilterCount">1 of 10 conditions</span>
         </div>
         <div id="advancedFilterGroups" class="advanced-filter-groups"></div>
@@ -89,14 +105,22 @@
       </section>
     </main>
     <main id="settingsPage" class="settings-page" hidden>
-      <header class="settings-header"><div><div class="eyebrow">PROXYKING</div><h1>Settings</h1><p>Configure connections, HTTPS inspection, and capture rules.</p></div></header>
+      <header class="settings-header">
+        <div><div class="eyebrow">PROXYKING</div><h1>Settings</h1><p>Configure connections, HTTPS inspection, and capture rules.</p></div>
+        <button id="backToTraffic" type="button">← Back to traffic</button>
+      </header>
       <div class="settings-shell">
         <nav class="settings-nav" aria-label="Settings sections">
+          <button class="settings-nav-item" data-settings-section="appearance"><span>◐</span><div>Appearance<small>System, light or dark</small></div></button>
           <button class="settings-nav-item active" data-settings-section="connection"><span>⌁</span><div>Connection<small>Address, port, and system proxy</small></div></button>
           <button class="settings-nav-item" data-settings-section="https"><span>◇</span><div>HTTPS<small>Certificate trust and CLI tools</small></div><i id="certificateStatusSidebar" class="certificate-status-dot checking" title="Checking certificate trust" aria-label="Checking certificate trust"></i></button>
           <button class="settings-nav-item" data-settings-section="exclusions"><span>⊘</span><div>Exclusions<small>Hosts and detected applications</small></div><b id="doNotInspectCount" class="settings-count">0</b></button>
         </nav>
         <div class="settings-sections">
+          <section id="settingsAppearance" class="settings-section" hidden>
+            <div class="settings-card-heading"><div><h2>Appearance</h2><p>Choose a theme for all sessions. System follows your computer’s appearance.</p></div></div>
+            <div class="settings-block"><label>Theme <select id="themeChoice"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label></div>
+          </section>
           <section id="settingsConnection" class="settings-section">
             <div class="settings-card-heading"><div><h2>Connection</h2><p>Choose where Proxyking listens and how traffic reaches it.</p></div></div>
             <div class="settings-block network-path-block">
@@ -186,7 +210,14 @@
     <label>Body <textarea id="breakpointBody" spellcheck="false"></textarea></label>
     <div class="traffic-tool-actions"><button id="continueBreakpoint">Continue original</button><button id="sendBreakpoint">Send edited body</button></div>
   </dialog>
+  <dialog id="favoritesDialog">
+    <div class="dialog-heading"><h2>Favorites</h2><button id="closeFavorites">Close</button></div>
+    <p>Choose an endpoint to filter this session. Right-click a request to pin it. Query values are ignored.</p>
+    <button id="showFavorites">Show all favorites</button>
+    <div id="favoriteList"></div>
+  </dialog>
   <div id="connectionContextMenu" class="context-menu" role="menu" hidden>
+    <button role="menuitem" data-action="favorite">★ Pin endpoint</button>
     <button data-action="copy" role="menuitem">Copy URL</button>
     <div class="context-menu-separator"></div>
     <button data-action="hide-request" role="menuitem">Hide this request</button>

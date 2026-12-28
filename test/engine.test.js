@@ -547,6 +547,27 @@ test('domain grouping collapses subdomains using public suffix rules', () => {
   assert.equal(mainDomain('localhost'), 'localhost');
 });
 
+test('session tabs isolate late updates, HAR export, clear and close', () => {
+  const engine = new CaptureEngine();
+  const first = engine.activeTab;
+  const capture = host => engine.addPassthrough({ host, port: 443, protocols: [], reason: 'unsupported-alpn' });
+  capture('first.example');
+  const old = engine.detail(engine.list()[0].id);
+  engine.changeTab('new');
+  const second = engine.activeTab;
+  capture('second.example');
+  engine.publish(old);
+  assert.equal(old.tabId, first);
+  assert.deepEqual(engine.exportHar().log.entries.map(e => e.request.url), ['tls://second.example:443']);
+  engine.clear();
+  assert.equal(engine.list().length, 1);
+  engine.changeTab('select', first);
+  assert.equal(engine.exportHar().log.entries.length, 1);
+  engine.changeTab('close', first);
+  assert.equal(engine.activeTab, second);
+  assert.equal(engine.detail(old.id), null);
+});
+
 test('records remain until explicitly cleared', () => {
   const engine = new CaptureEngine();
   for (let index = 0; index < 250; index++) {

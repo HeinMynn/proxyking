@@ -1,0 +1,43 @@
+#favoritesButton .nav-icon { color:var(--yellow); }
+.pin-row { display:flex; gap:8px; margin-top:8px; }
+.pin-row button:first-child { flex:1; text-align:left; overflow-wrap:anywhere; font:12px/1.5 Consolas, monospace; }
+#favoritesDialog button { padding:8px 12px; }
+#favoriteList { max-height:50vh; overflow:auto; }
+#themeChoice { margin-left:12px; min-width:150px; }
+.sidebar { overflow-y:auto; scrollbar-width:thin; }
+
+:root[data-theme="light"] {
+  color-scheme:light;
+  --bg:#f3f6fa; --panel:#fff; --line:#cdd8e4; --line2:#dfe6ef;
+  --text:#192b42; --muted:#51647c; --green:#08734e; --blue:#205ca9;
+  --yellow:#915900; --red:#b52740;
+}
+[data-theme="light"] {
+  & :is(.app-header,.network-footer,.sidebar,.session-strip,.selected-bar,.settings-header,.settings-nav,.settings-page,.settings-block,.data-tabs,.connection-table-head,.cli-trust-guide,.root-panel,.filter-group,.network-path-item,.message-content pre,.settings-nav-item>span,.session-tab input,.search,.port-label input,.traffic-tool-dialog textarea,.traffic-tool-dialog input,.settings-section textarea,.cli-trust-guide code) {
+    background:#f3f6fa; color:var(--text); border-color:var(--line);
+  }
+  & :is(.connections-panel,.message-panel,.settings-section,dialog,.context-menu,.advanced-filter-panel,.session-tab.active,.filter-settings select,.filter-row select,.filter-row input,.save-filter-name input,.raw-search,.search input, .raw-search input) {
+    background:white; color:var(--text); border-color:var(--line);
+  }
+  & :is(button,select,input,textarea) { color:var(--text); border-color:var(--line); }
+  & :is(button.icon-button,button:not([class]),select,.filter-row button,.protocol-badge,.network-badge,.settings-count,.search kbd,.sidebar .nav b,.section-summary b) {
+    background:#e9eff6; color:#324963; border-color:var(--line);
+  }
+  & :is(.session-strip,.context-menu,.data-tabs) button { background:transparent; color:#435971; }
+  & :is(.request-host,.kv .value,.app-identity b,.selected-url,.host-button,.sidebar .nav,.settings-nav-item,.network-path-item strong,.filter-settings label,.settings-section label,.traffic-tool-dialog label,.advanced-filter-panel label,.setup-step p,.device-setup-note,.automatic-option,.port-label,.filter-settings span,.app-identity) { color:#283e58; }
+  & :is(.cell-muted,.request-path,.section-toggle,.side-heading,.subtle,.kv .key,.placeholder,.eyebrow,.settings-section p,.settings-nav-item small,.network-footer,.network-footer b,.message-heading>span,.connection-table-head,.empty p,.status-wrap,.session-tab small,.advanced-filter-panel header span,.session-tab,.footer-version,.advanced-filter-panel footer span) { color:var(--muted); }
+  & :is(button:hover,.request-row:hover,.session-strip button:hover,.sidebar .nav:hover,.context-menu button:hover,.settings-nav-item:hover) { background:#e3ecf7; color:#142b46; }
+  & :is(.request-row.selected,.host-button.selected,.settings-nav-item.active,.sidebar .nav.active,.sidebar .nav.active b,.icon-button.primary,.direction.upload,.certificate-status-detail.trusted,.settings-section .vpn-guidance,.network-badge.vpn,.sidebar-scope,.advanced-filter-toggle.active) {
+    background:#dcf4ea; color:#07593e; border-color:#94d2b8;
+  }
+  & .data-tabs button.selected { color:var(--green); border-bottom-color:var(--green); }
+  & .direction.download { background:#d9eaff; color:var(--blue); }
+  & :is(.notice,.body-note,.certificate-status-detail.missing,.certificate-status-detail.untrusted,.selected-bar button.tool-active) { background:#fff3cd; color:#714400; border-color:#dec487; }
+  & .splitter { background:#dce4ee; color:#8b9db3; }
+  & .splitter:is(:hover,.dragging,:focus-visible) { background:#b0dfcd; color:var(--green); }
+  & .request-row.filter-match { background:color-mix(in srgb,var(--match) 23%,white); }
+  & .request-row.filter-match.selected { background:color-mix(in srgb,var(--match) 38%,white); }
+  & #filterColor { color:var(--text); border-left:5px solid var(--match); }
+  & .status-indicator.running { background:var(--green); }
+  & .logo { background:transparent; }
+}

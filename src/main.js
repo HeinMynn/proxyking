@@ -120,7 +120,18 @@ if (primary) app.whenReady().then(async () => {
   for (const name of ['state', 'notice']) capture.on(name, data => {
     if (window && !window.isDestroyed()) window.webContents.send(`capture:${name}`, data);
   });
-  handle('capture:snapshot', () => ({ state: capture.state, records: engine.list(), devices: engine.deviceList(), breakpoints: engine.breakpointList(), settings: settings.get(), network: networkProfile, platform: process.platform, version: app.getVersion(), notice: capture.notice }));
+  handle('capture:snapshot', () => ({ sessions: engine.tabState(), state: capture.state, records: engine.list(), devices: engine.deviceList(), breakpoints: engine.breakpointList(), settings: settings.get(), network: networkProfile, platform: process.platform, version: app.getVersion(), notice: capture.notice }));
+  handle('capture:tab', async (action, id, name) => {
+    if (action === 'close' && [...engine.records.values()].some(r => r.tabId === id)) {
+      const result = await dialog.showMessageBox(window, {
+        type: 'warning', message: 'Close “' + engine.tabs.get(id) + '”?',
+        detail: 'This discards its traffic. To keep a copy, cancel and export this session as HAR first.',
+        buttons: ['Cancel', 'Discard and close'], defaultId: 0, cancelId: 0
+      });
+      if (result.response !== 1) return null;
+    }
+    return engine.changeTab(action, id, name);
+  });
   handle('capture:update-settings', async next => {
     const saved = await settings.update(next);
     engine.setInspectionExclusions({ hosts: saved.doNotInspect, apps: saved.excludeInspectApps });
@@ -225,6 +236,17 @@ if (primary) app.whenReady().then(async () => {
     if (confirmation.response !== 1) return { canceled: true };
     const certificatePath = await engine.prepareCertificate();
     return process.platform === 'darwin' ? removeMacCertificate(certificatePath) : removeWindowsCertificate(certificatePath);
+  });
+  handle('capture:import-har', async () => {
+    const result = await dialog.showOpenDialog(window, { title: 'Import HAR', properties: ['openFile'], filters: [{ name: 'HTTP Archive', extensions: ['har', 'json'] }] });
+    if (result.canceled) return null;
+    const file = result.filePaths[0];
+    if ((await fs.stat(file)).size > 32 * 1024 * 1024) throw new Error('Choose a HAR file up to 32 MiB.');
+    const text = await fs.readFile(file, 'utf8');
+    let har;
+    try { har = JSON.parse(text.replace(/^\uFEFF/, '')); }
+    catch { throw new Error('Unable to read HAR. Check that it contains valid JSON.'); }
+    return engine.importHar(har);
   });
   handle('capture:export', async id => {
     const record = id === undefined ? null : typeof id === 'string' ? engine.detail(id) : null;
