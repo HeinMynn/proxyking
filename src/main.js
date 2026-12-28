@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const QRCode = require('qrcode');
 const { CaptureEngine } = require('./engine');
+const { rootDetails, recoverRoot, renewRoot } = require('./certificate');
 const { createAdapter } = require('./system-proxy/adapters');
 const { SystemProxyManager } = require('./system-proxy/manager');
 const { CaptureSession } = require('./capture-session');
@@ -111,6 +112,7 @@ if (primary) app.whenReady().then(async () => {
     excludeCaptureApps: preferences.excludeCaptureApps
   });
   const systemProxy = new SystemProxyManager({ directory: app.getPath('userData'), adapter: createAdapter() });
+  await recoverRoot(engine.directory);
   capture = new CaptureSession(engine, systemProxy);
   for (const name of ['record', 'device', 'notice', 'cleared', 'breakpoint', 'breakpoint-rules', 'breakpoint-resolved']) {
     engine.on(name, data => { if (window && !window.isDestroyed()) window.webContents.send(`capture:${name}`, data); });
@@ -164,7 +166,15 @@ if (primary) app.whenReady().then(async () => {
     clipboard.writeText(text);
     return true;
   });
-  handle('capture:certificate', async () => {
+  let certificateQueue = Promise.resolve();
+  function certificateAction(channel, fn) {
+    handle(channel, () => {
+      const operation = certificateQueue.then(fn);
+      certificateQueue = operation.catch(() => {});
+      return operation;
+    });
+  }
+  certificateAction('capture:certificate', async () => {
     await engine.prepareCertificate();
     const result = await dialog.showSaveDialog(window, { title: 'Export public certificate', defaultPath: 'Proxyking-CA.crt', filters: [{ name: 'X.509 certificate', extensions: ['crt'] }] });
     if (result.canceled) return false;
@@ -172,20 +182,38 @@ if (primary) app.whenReady().then(async () => {
     shell.showItemInFolder(result.filePath);
     return true;
   });
-  handle('capture:trust-certificate', async () => {
+  certificateAction('capture:trust-certificate', async () => {
     const certificatePath = await engine.prepareCertificate();
     if (process.platform === 'darwin') await installMacCertificate(certificatePath);
     else if (process.platform === 'win32') await installWindowsCertificate(certificatePath);
     else throw new Error('Automatic certificate trust is available only on macOS and Windows.');
     return true;
   });
-  handle('capture:certificate-status', async () => {
+  certificateAction('capture:certificate-status', async () => {
     const certificatePath = await engine.prepareCertificate();
-    if (process.platform === 'darwin') return macCertificateTrustStatus(certificatePath);
-    if (process.platform === 'win32') return windowsCertificateTrustStatus(certificatePath);
-    return { state: 'unsupported', label: 'Manual setup' };
+    const root = rootDetails(await fs.readFile(certificatePath));
+    let trust = { state: 'unsupported', label: 'Manual setup' };
+    if (process.platform === 'darwin') trust = await macCertificateTrustStatus(certificatePath);
+    if (process.platform === 'win32') trust = await windowsCertificateTrustStatus(certificatePath);
+    return { ...trust, root };
   });
-  handle('capture:remove-certificate', async () => {
+  certificateAction('capture:renew-certificate', async () => {
+    const confirmation = await dialog.showMessageBox(window, {
+      type: 'warning', title: 'Renew root certificate', message: 'Replace Proxyking Local CA and its private key?',
+      detail: 'This removes the old user trust entry and cached website certificates. Install and trust the new root on this computer and every mobile device. Remove the old profile on each device first. This cannot be undone.',
+      buttons: ['Cancel', 'Renew root'], defaultId: 0, cancelId: 0, noLink: true
+    });
+    if (confirmation.response !== 1) return null;
+    let result;
+    await capture.enqueue(async () => {
+      if (capture.state.running || capture.state.recoveryPending) throw new Error('Stop capture and restore proxy settings before renewing.');
+      result = await renewRoot(engine.directory, process.platform === 'darwin' ? removeMacCertificate : removeWindowsCertificate);
+      engine.devices.clear();
+      engine.caCertificate = null;
+    });
+    return result;
+  });
+  certificateAction('capture:remove-certificate', async () => {
     if (!['darwin', 'win32'].includes(process.platform)) throw new Error('Automatic certificate removal is available only on macOS and Windows.');
     const store = process.platform === 'darwin' ? 'login keychain' : 'Windows user Trusted Root store';
     const confirmation = await dialog.showMessageBox(window, {

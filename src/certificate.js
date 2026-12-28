@@ -62,4 +62,55 @@ async function ensureCertificate(directory) {
   return certPath;
 }
 
-module.exports = { ensureCertificate, refreshLeafCertificateCache, LEAF_CACHE_VERSION };
+function rootDetails(pem, now = Date.now()) {
+  const cert = new crypto.X509Certificate(pem);
+  const start = Date.parse(cert.validFrom);
+  const end = Date.parse(cert.validTo);
+  const remaining = end - now;
+  const day = 86400000;
+  return {
+    start, end, fingerprint: cert.fingerprint256,
+    days: Math.max(0, Math.ceil(remaining / day)),
+    validity: now < start ? 'future' : remaining <= 0 ? 'expired' : remaining <= 30 * day ? 'expiring' : 'valid'
+  };
+}
+
+// Recover a shutdown between the two directory renames before issuing any certificates.
+async function recoverRoot(directory) {
+  const previous = directory + '.previous';
+  try { await fs.access(previous); } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  try { await fs.access(path.join(directory, 'certs', 'ca.pem')); } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return fs.rename(previous, directory);
+  }
+  await fs.rm(previous, { recursive: true, force: true });
+}
+
+async function renewRoot(directory, removeTrust) {
+  await recoverRoot(directory);
+  const staged = await fs.mkdtemp(directory + '.next-');
+  const previous = directory + '.previous';
+  try {
+    const next = await ensureCertificate(staged);
+    await refreshLeafCertificateCache(staged);
+    const cert = new crypto.X509Certificate(await fs.readFile(next));
+    const key = crypto.createPrivateKey(await fs.readFile(path.join(staged, 'keys', 'ca.private.key')));
+    if (!cert.ca || !cert.checkPrivateKey(key)) throw new Error('New root verification failed.');
+    const result = await removeTrust(path.join(directory, 'certs', 'ca.pem'));
+    await fs.rename(directory, previous);
+    try { await fs.rename(staged, directory); }
+    catch (error) {
+      await fs.rename(previous, directory);
+      throw error;
+    }
+    const cleanupPending = await fs.rm(previous, { recursive: true, force: true }).then(() => false, () => true);
+    return { ...result, cleanupPending };
+  } finally {
+    await fs.rm(staged, { recursive: true, force: true });
+  }
+}
+
+module.exports = { ensureCertificate, refreshLeafCertificateCache, LEAF_CACHE_VERSION, rootDetails, recoverRoot, renewRoot };

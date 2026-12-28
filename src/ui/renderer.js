@@ -142,15 +142,34 @@ function notify(message) {
 }
 async function action(fn) { try { return await fn(); } catch (error) { notify(error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); return null; } }
 
+let currentRoot;
+function updateRootControls() {
+  const blocked = state.running || state.busy || state.recoveryPending;
+  $('renewCertificate').disabled = !currentRoot || blocked;
+  $('renewHint').textContent = (blocked ? 'Stop capture and restore proxy settings to renew. ' : '') +
+    'Renewal requires installing the new root on desktop and mobile. Website certificates renew automatically.';
+}
 function showCertificateStatus(status) {
   if (!status) return;
+  currentRoot = status.root;
+  const { validity, start, end, days, fingerprint } = currentRoot;
+  const warning = validity !== 'valid';
+  const label = validity === 'expired' ? 'Root CA expired' : validity === 'future' ? 'CA not yet valid'
+    : 'CA expires in ' + days + (days === 1 ? ' day' : ' days');
+  $('rootValidity').textContent = label;
+  $('rootValidity').classList.toggle('warning', warning);
+  $('rootDates').textContent = new Date(start).toLocaleDateString() + ' – ' + new Date(end).toLocaleString();
+  $('rootFingerprint').textContent = fingerprint;
+  $('rootReminder').hidden = !warning;
+  $('rootReminder').textContent = label;
+  updateRootControls();
   const sidebar = $('certificateStatusSidebar');
   const modal = $('certificateStatusModal');
-  sidebar.className = `certificate-status-dot ${status.state}`;
+  sidebar.className = `certificate-status-dot ${warning ? 'untrusted' : status.state}`;
   sidebar.title = status.label;
   sidebar.setAttribute('aria-label', `Certificate status: ${status.label}`);
   $('removeCertificate').disabled = !['trusted', 'untrusted'].includes(status.state);
-  modal.textContent = status.state === 'trusted' ? '✓ Proxyking CA is installed and trusted for SSL.'
+  modal.textContent = status.state === 'trusted' ? '✓ Proxyking CA is installed in your trust store.'
     : status.state === 'untrusted' ? 'Proxyking CA is installed but is not trusted for SSL.'
       : status.state === 'missing' ? 'Proxyking CA is not installed in your user trust store.'
         : 'Certificate trust must be configured manually on this platform.';
@@ -180,6 +199,7 @@ function updateState(next) {
   $('refreshNetwork').disabled = state.busy;
   $('captureButton').disabled = state.busy || (!state.running && state.recoveryPending);
   $('stopButton').disabled = state.busy || !state.running;
+  updateRootControls();
   $('newButton').disabled = state.busy || state.recoveryPending && !state.systemProxy;
   $('recoverButton').hidden = !state.recoveryPending || state.running;
   $('recoverButton').disabled = state.busy;
@@ -557,6 +577,21 @@ $('sendBreakpoint').addEventListener('click', () => resolveActiveBreakpoint('edi
 $('breakpointDialog').addEventListener('cancel', event => { event.preventDefault(); resolveActiveBreakpoint('continue'); });
 
 $('allTraffic').addEventListener('click', () => { selectedDomain = null; selectedApp = null; selectedDevice = null; showPage('traffic'); render(); });
+$('rootReminder').addEventListener('click', () => showSettingsSection('https'));
+setInterval(refreshCertificateStatus, 3600000);
+$('renewCertificate').addEventListener('click', () => action(async () => {
+  $('renewCertificate').disabled = true;
+  try {
+    const result = await api.renewCertificate();
+    if (!result) return;
+    knownDevices.clear();
+    render();
+    $('renewResult').hidden = false;
+    $('renewResult').textContent = 'Root renewed. Use Install & Trust CA, then restart browsers. Remove the old mobile profile and repeat Device Setup. On iOS, enable full trust in Certificate Trust Settings.' +
+      (result.systemCopy ? ' Remove the previous system root in Keychain Access.' : '') +
+      (result.cleanupPending ? ' Restart Proxyking to finish removing old key files.' : '');
+  } finally { await refreshCertificateStatus(); updateRootControls(); }
+}));
 $('settingsButton').addEventListener('click', () => showSettingsSection(currentSettingsSection));
 $('doNotInspectRules').addEventListener('input', updateRuleCount);
 $('excludeInspectApps').addEventListener('input', updateRuleCount);

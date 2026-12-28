@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('proxyking', {
   certificate: () => ipcRenderer.invoke('capture:certificate'),
   trustCertificate: () => ipcRenderer.invoke('capture:trust-certificate'),
   certificateStatus: () => ipcRenderer.invoke('capture:certificate-status'),
+  renewCertificate: () => ipcRenderer.invoke('capture:renew-certificate'),
   removeCertificate: () => ipcRenderer.invoke('capture:remove-certificate'),
   export: id => ipcRenderer.invoke('capture:export', id),
   on: (name, callback) => {
